@@ -1,0 +1,131 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --ecc-navy: #0B3B46;
+  --ecc-navy-dark: #072A32;
+  --ecc-teal: #0F9D84;
+  --ecc-teal-dark: #0B826D;
+  --ecc-gold: #F4C430;
+  --ecc-lavender: #A799FF;
+  --ecc-canvas: #F4F7F7;
+  --ecc-surface: #FFFFFF;
+  --ecc-border: #CBD5E1;
+  --ecc-ease: cubic-bezier(0.2, 0, 0, 1);
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color-scheme: light;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--ecc-canvas);
+    color: var(--ecc-navy);
+    margin: 0;
+    padding: 0;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    letter-spacing: -0.025em;
+  }
+
+  a,
+  button,
+  input,
+  select,
+  textarea {
+    transition-property: color, background-color, border-color, box-shadow, opacity, transform;
+    transition-duration: 150ms;
+    transition-timing-function: var(--ecc-ease);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ecc-teal);
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  /* Architectural Neo-Bauhaus grid for dark petrol hero */
+  .bg-bauhaus-grid {
+    background-color: #0B3B46;
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.06) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+    background-size: 36px 36px;
+  }
+
+  /* Crisp Swiss hairline grid for light workspace canvas */
+  .bg-swiss-grid {
+    background-color: #F4F7F7;
+    background-image:
+      linear-gradient(to right, rgba(11, 59, 70, 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(11, 59, 70, 0.045) 1px, transparent 1px);
+    background-size: 32px 32px;
+  }
+
+  /* Legacy dot-grid helper retained for compatibility */
+  .bg-dot-grid {
+    background-color: var(--ecc-canvas);
+    background-image: radial-gradient(rgba(11, 59, 70, 0.1) 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+}
+
+/* Optional high-contrast petrol workspace toggle */
+html.ecc-dark-mode body {
+  background-color: #072A32;
+}
+html.ecc-dark-mode .ecc-workspace-shell {
+  background-color: #072A32;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+}
+html.ecc-dark-mode .ecc-canvas-heading {
+  color: #FFFFFF;
+}
+
+/* Minimal Swiss scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #F4F7F7;
+}
+::-webkit-scrollbar-thumb {
+  background: #94A3B8;
+  border-radius: 0px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #0B3B46;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  a,
+  button,
+  input,
+  select,
+  textarea {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  body,
+  .bg-bauhaus-grid,
+  .bg-swiss-grid,
+  .bg-dot-grid {
+    background-color: #FFFFFF !important;
+    background-image: none !important;
+  }
+}

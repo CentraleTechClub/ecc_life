@@ -1,0 +1,69 @@
+name: Campus checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: campus-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: Laravel PHPUnit, Concurrency, Build & Playwright E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.3'
+          extensions: openssl, mbstring, pdo_sqlite, sqlite3, pdo_mysql, fileinfo, curl, intl, zip
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Install locked PHP & Node dependencies
+        run: |
+          composer install --no-interaction --prefer-dist
+          composer audit --locked
+          npm ci
+          npm audit --audit-level=moderate
+
+      - name: Build Vite React Router bundle
+        run: npm run build
+
+      - name: Run PHPUnit suite
+        run: php vendor/bin/phpunit --fail-on-warning
+
+      - name: Run multi-process concurrency race tests
+        run: php tests/Integration/concurrency.php
+
+      - name: Install Playwright Chromium
+        run: npx --no-install playwright install --with-deps chromium
+
+      - name: Run desktop & mobile Playwright E2E against live PHP server
+        run: npm run test:smoke
+
+      - name: Retain failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-failures-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7

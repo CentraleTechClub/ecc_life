@@ -1,0 +1,44 @@
+# Apache 2.4 VirtualHost Example for ECC Campus (Windows Server / Laragon)
+# Replace ecclife.centrale-casablanca.ma and SSL paths with the domain and certificate provided by IT.
+
+<VirtualHost *:80>
+    ServerName ecclife.centrale-casablanca.ma
+    DocumentRoot "C:/laragon/private/campus-release/public"
+
+    RewriteEngine On
+    RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+</VirtualHost>
+
+<VirtualHost *:443>
+    ServerName ecclife.centrale-casablanca.ma
+    DocumentRoot "C:/laragon/private/campus-release/public"
+
+    SSLEngine on
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLCertificateFile "C:/laragon/etc/ssl/ecc-campus/ecclife.crt"
+    SSLCertificateKeyFile "C:/laragon/etc/ssl/ecc-campus/ecclife.key"
+    # SSLCertificateChainFile "C:/laragon/etc/ssl/ecc-campus/ecclife-chain.crt"
+
+    <Directory "C:/laragon/private/campus-release/public">
+        Options -Indexes +FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    # Defense-in-depth: never execute PHP inside public/storage
+    <Directory "C:/laragon/private/campus-release/storage/app/public">
+        Options -Indexes -ExecCGI
+        AllowOverride All
+        Require all granted
+        <IfModule mod_php.c>
+            php_admin_flag engine off
+        </IfModule>
+        <IfModule php_module>
+            php_admin_flag engine off
+        </IfModule>
+    </Directory>
+
+    ErrorLog "C:/laragon/private/campus-release/storage/logs/apache-error.log"
+    CustomLog "C:/laragon/private/campus-release/storage/logs/apache-access.log" combined
+</VirtualHost>
