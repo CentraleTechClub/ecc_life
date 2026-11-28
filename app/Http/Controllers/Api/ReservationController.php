@@ -34,16 +34,26 @@ class ReservationController extends Controller
                     ]);
             })
             ->with(['reservation.resource'])
-            ->get()
-            ->map(fn (ReservationParticipant $p) => [
-                'reservationId' => $p->reservation_id,
-                'resourceName' => $p->reservation->resource?->name ?? 'Espace Campus',
-                'startTime' => CampusTime::toIsoZ($p->reservation->start_time),
-                'endTime' => CampusTime::toIsoZ($p->reservation->end_time),
-            ])
-            ->values();
+            ->orderBy('reservation_id')
+            ->get();
 
-        return response()->json($rows);
+        $grouped = [];
+        foreach ($rows as $p) {
+            $batchKey = $p->reservation->batch_id ? 'batch:'.$p->reservation->batch_id : 'single:'.$p->reservation_id;
+            if (! isset($grouped[$batchKey])) {
+                $grouped[$batchKey] = [
+                    'reservationId' => $p->reservation_id,
+                    'resourceName' => $p->reservation->resource?->name ?? 'Espace Campus',
+                    'startTime' => CampusTime::toIsoZ($p->reservation->start_time),
+                    'endTime' => CampusTime::toIsoZ($p->reservation->end_time),
+                    'slotCount' => 1,
+                ];
+            } else {
+                $grouped[$batchKey]['slotCount']++;
+            }
+        }
+
+        return response()->json(array_values($grouped));
     }
 
     public function respond(Request $request, BookingEngineService $engine): JsonResponse

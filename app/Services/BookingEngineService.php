@@ -65,10 +65,17 @@ class BookingEngineService
 
     /**
      * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>|null  $createdMeta
      * @return array{message: string, reservation: array<string, mixed>}
      */
-    private function createOrUpdateLocked(User $actor, array $payload, ?int $editingId = null): array
-    {
+    private function createOrUpdateLocked(
+        User $actor,
+        array $payload,
+        ?int $editingId = null,
+        ?string $batchId = null,
+        bool $suppressNotifications = false,
+        ?array &$createdMeta = null,
+    ): array {
         $nowUtc = now('UTC');
         $isUpdate = $editingId !== null;
         $existing = null;
@@ -342,10 +349,11 @@ class BookingEngineService
         } else {
             $requiredConfirmations = null;
             if ($expectedStatus === ReservationStatus::PENDING_MEMBERS) {
-                $requiredConfirmations = $kind === ResourceType::BOX ? count($participantIds) : $minSportCo;
+                $requiredConfirmations = $kind === ResourceType::BOX ? 1 : $minSportCo;
             }
 
             $res = Reservation::create([
+                'batch_id' => $batchId,
                 'user_id' => $actor->id,
                 'resource_id' => $facility->id,
                 'start_time' => $startUtc,
@@ -368,8 +376,10 @@ class BookingEngineService
                 'updated_at' => $nowUtc,
             ]);
 
+            $tokens = [];
             foreach ($participantIds as $pid) {
                 $token = Str::random(64);
+                $tokens[$pid] = $token;
                 $expiresAt = $nowUtc->copy()->addHours(48)->min($startUtc);
 
                 ReservationParticipant::create([
@@ -381,32 +391,43 @@ class BookingEngineService
                     'expires_at' => $expiresAt,
                 ]);
 
-                $this->notifier->notify(
-                    $pid,
-                    'INVITATION',
-                    $res,
-                    'Vous êtes invité à confirmer votre participation.',
-                    ['token' => $token],
-                );
+                if (! $suppressNotifications) {
+                    $this->notifier->notify(
+                        $pid,
+                        'INVITATION',
+                        $res,
+                        'Vous êtes invité à confirmer votre participation (une seule confirmation du groupe suffit).',
+                        ['token' => $token],
+                    );
+                }
+            }
+
+            if ($createdMeta !== null) {
+                $createdMeta = [
+                    'reservation' => $res,
+                    'tokens' => $tokens,
+                ];
             }
         }
 
-        if ($kind === ResourceType::MUSIC) {
-            $approvers = User::query()
-                ->where('role', UserRole::MUSIC_APPROVER->value)
-                ->whereNotNull('email_verified_at')
-                ->pluck('id');
+        if (! $suppressNotifications) {
+            if ($kind === ResourceType::MUSIC) {
+                $approvers = User::query()
+                    ->where('role', UserRole::MUSIC_APPROVER->value)
+                    ->whereNotNull('email_verified_at')
+                    ->pluck('id');
 
-            foreach ($approvers as $approverId) {
-                $this->notifier->notify(
-                    $approverId,
-                    'MUSIC_PENDING',
-                    $res,
-                    'Nouvelle demande de salle de musique.',
-                );
+                foreach ($approvers as $approverId) {
+                    $this->notifier->notify(
+                        $approverId,
+                        'MUSIC_PENDING',
+                        $res,
+                        'Nouvelle demande de salle de musique.',
+                    );
+                }
+            } elseif ($expectedStatus === ReservationStatus::CONFIRMED && $kind !== ResourceType::LAUNDRY) {
+                $this->notifier->notify($actor->id, 'CONFIRMED', $res, 'Réservation confirmée.');
             }
-        } elseif ($expectedStatus === ReservationStatus::CONFIRMED && $kind !== ResourceType::LAUNDRY) {
-            $this->notifier->notify($actor->id, 'CONFIRMED', $res, 'Réservation confirmée.');
         }
 
         return [
@@ -429,26 +450,70 @@ class BookingEngineService
         }
 
         return $this->withLock(function () use ($actor, $slots, $purpose, $participantIds) {
+            $isMultiSlot = count($slots) > 1;
+            $batchId = $isMultiSlot ? (string) Str::uuid() : null;
             $results = [];
+            $createdModels = [];
+            $firstSlotTokens = [];
 
-            foreach ($slots as $slot) {
+            foreach ($slots as $idx => $slot) {
                 $resourceId = (int) ($slot['resourceId'] ?? $slot['boxId'] ?? 0);
                 $box = Resource::find($resourceId);
                 if (! $box || $box->type !== ResourceType::BOX) {
                     throw new HttpException(422, 'Box invalide.');
                 }
 
-                $results[] = $this->createOrUpdateLocked($actor, [
-                    'resourceId' => $box->id,
-                    'startTime' => (string) ($slot['startTime'] ?? ''),
-                    'endTime' => (string) ($slot['endTime'] ?? ''),
-                    'purpose' => $purpose,
-                    'participantIds' => $participantIds,
-                ]);
+                $meta = [];
+                $results[] = $this->createOrUpdateLocked(
+                    actor: $actor,
+                    payload: [
+                        'resourceId' => $box->id,
+                        'startTime' => (string) ($slot['startTime'] ?? ''),
+                        'endTime' => (string) ($slot['endTime'] ?? ''),
+                        'purpose' => $purpose,
+                        'participantIds' => $participantIds,
+                    ],
+                    batchId: $batchId,
+                    suppressNotifications: $isMultiSlot,
+                    createdMeta: $meta,
+                );
+
+                if (isset($meta['reservation']) && $meta['reservation'] instanceof Reservation) {
+                    $meta['reservation']->setRelation('resource', $box);
+                    $createdModels[] = $meta['reservation'];
+                    if ($idx === 0) {
+                        $firstSlotTokens = $meta['tokens'] ?? [];
+                    }
+                }
             }
 
             $count = count($results);
             $isPendingMembers = ($results[0]['reservation']['status'] ?? '') === ReservationStatus::PENDING_MEMBERS->value;
+
+            if ($isMultiSlot && $createdModels !== []) {
+                $firstReservation = $createdModels[0];
+                $batchSlots = $this->formatBatchSlots($createdModels);
+
+                if ($isPendingMembers) {
+                    foreach ($firstSlotTokens as $pid => $token) {
+                        $this->notifier->notify(
+                            (int) $pid,
+                            'INVITATION',
+                            $firstReservation,
+                            "Vous êtes invité à confirmer votre participation pour {$count} créneaux BiblioBox (une seule confirmation du groupe suffit).",
+                            ['token' => $token, 'batchSlots' => $batchSlots],
+                        );
+                    }
+                } elseif (($results[0]['reservation']['status'] ?? '') === ReservationStatus::CONFIRMED->value) {
+                    $this->notifier->notify(
+                        $actor->id,
+                        'CONFIRMED',
+                        $firstReservation,
+                        "{$count} créneaux BiblioBox confirmés.",
+                        ['batchSlots' => $batchSlots],
+                    );
+                }
+            }
 
             return [
                 'message' => $count > 1
@@ -460,6 +525,26 @@ class BookingEngineService
                 'reservations' => array_map(fn ($r) => $r['reservation'], $results),
             ];
         });
+    }
+
+    /**
+     * @param  array<int, Reservation>  $reservations
+     * @return array<int, array{resourceName: string, dateStr: string, timeStr: string}>
+     */
+    private function formatBatchSlots(array $reservations): array
+    {
+        $tz = CampusTime::tz();
+
+        return array_map(function (Reservation $r) use ($tz) {
+            $start = $r->start_time->copy()->setTimezone($tz);
+            $end = $r->end_time->copy()->setTimezone($tz);
+
+            return [
+                'resourceName' => $r->resource?->name ?? 'Box Biblio',
+                'dateStr' => $start->locale('fr')->isoFormat('dddd D MMMM YYYY'),
+                'timeStr' => $start->format('H:i').' – '.$end->format('H:i'),
+            ];
+        }, $reservations);
     }
 
     /**
@@ -745,21 +830,47 @@ class BookingEngineService
                 }
             }
 
-            if ($finalDecision === 'ACCEPT' && $member->status !== 'CONFIRMED') {
-                $confirmedCount = ReservationParticipant::query()
-                    ->where('reservation_id', $res->id)
-                    ->where('status', 'CONFIRMED')
-                    ->count();
+            $siblings = ($kind === ResourceType::BOX && $res->batch_id !== null && $action === 'respond')
+                ? Reservation::with('resource')
+                    ->where('batch_id', $res->batch_id)
+                    ->whereNotIn('status', [
+                        ReservationStatus::CANCELLED->value,
+                        ReservationStatus::REJECTED->value,
+                        ReservationStatus::COMPLETED->value,
+                        ReservationStatus::NO_SHOW->value,
+                    ])
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->get()
+                : collect([$res]);
 
-                if ($confirmedCount + 1 >= $res->resource->capacity) {
-                    throw new HttpException(422, 'Capacité atteinte.');
+            if ($finalDecision === 'ACCEPT') {
+                $slotsNeedingConfirmation = 0;
+                foreach ($siblings as $sib) {
+                    $sibMember = $sib->id === $res->id
+                        ? $member
+                        : ReservationParticipant::query()
+                            ->where('reservation_id', $sib->id)
+                            ->where('user_id', $actor->id)
+                            ->lockForUpdate()
+                            ->first();
+                    if (! $sibMember || $sibMember->status === 'CONFIRMED') {
+                        continue;
+                    }
+                    $confirmedCount = ReservationParticipant::query()
+                        ->where('reservation_id', $sib->id)
+                        ->where('status', 'CONFIRMED')
+                        ->count();
+                    if ($confirmedCount + 1 >= $sib->resource->capacity) {
+                        throw new HttpException(422, 'Capacité atteinte.');
+                    }
+                    $slotsNeedingConfirmation++;
                 }
 
-                if ($kind === ResourceType::BOX) {
+                if ($kind === ResourceType::BOX && $slotsNeedingConfirmation > 0) {
                     $used = $this->quotas->usedHours($actor->id, ResourceType::BOX, $res->start_time);
-                    $charge = 1.0;
                     $limit = $this->settings->float('biblio_weekly_limit_sessions', (float) config('campus.biblio_weekly_limit_sessions', 5));
-                    if ($used + $charge > $limit + 1e-6) {
+                    if ($used + $slotsNeedingConfirmation > $limit + 1e-6) {
                         throw new HttpException(422, 'Quota hebdomadaire dépassé.');
                     }
                 }
@@ -784,61 +895,93 @@ class BookingEngineService
                 }
             }
 
-            $member->forceFill([
-                'status' => $finalDecision === 'ACCEPT' ? 'CONFIRMED' : 'DECLINED',
-                'confirmed_at' => $finalDecision === 'ACCEPT' ? ($member->confirmed_at ?? $confirmedStamp) : $member->confirmed_at,
-                'confirmation_token_hash' => null,
-            ])->save();
+            $newlyConfirmed = [];
+            $newlyCancelled = [];
 
-            $nonDeclinedCount = ReservationParticipant::query()
-                ->where('reservation_id', $res->id)
-                ->where('status', '!=', 'DECLINED')
-                ->count();
+            foreach ($siblings as $sib) {
+                $sibMember = $sib->id === $res->id
+                    ? $member
+                    : ReservationParticipant::query()
+                        ->where('reservation_id', $sib->id)
+                        ->where('user_id', $actor->id)
+                        ->lockForUpdate()
+                        ->first();
+                if (! $sibMember) {
+                    continue;
+                }
 
-            $confirmedCount = ReservationParticipant::query()
-                ->where('reservation_id', $res->id)
-                ->where('status', 'CONFIRMED')
-                ->count();
-
-            if ($finalDecision === 'DECLINE' && (
-                $kind === ResourceType::BOX
-                || ($res->status === ReservationStatus::PENDING_MEMBERS && $nonDeclinedCount < ($res->required_confirmations ?? 0))
-            )) {
-                $res->forceFill([
-                    'status' => ReservationStatus::CANCELLED,
-                    'updated_at' => $nowUtc,
+                $sibMember->forceFill([
+                    'status' => $finalDecision === 'ACCEPT' ? 'CONFIRMED' : 'DECLINED',
+                    'confirmed_at' => $finalDecision === 'ACCEPT' ? ($sibMember->confirmed_at ?? $confirmedStamp) : $sibMember->confirmed_at,
+                    'confirmation_token_hash' => null,
                 ])->save();
 
+                $nonDeclinedCount = ReservationParticipant::query()
+                    ->where('reservation_id', $sib->id)
+                    ->where('status', '!=', 'DECLINED')
+                    ->count();
+
+                $confirmedCount = ReservationParticipant::query()
+                    ->where('reservation_id', $sib->id)
+                    ->where('status', 'CONFIRMED')
+                    ->count();
+
+                $required = $sib->required_confirmations ?? ($kind === ResourceType::BOX ? 1 : 0);
+
+                if ($finalDecision === 'DECLINE' && $nonDeclinedCount < $required) {
+                    $sib->forceFill([
+                        'status' => ReservationStatus::CANCELLED,
+                        'updated_at' => $nowUtc,
+                    ])->save();
+                    $newlyCancelled[] = $sib;
+                } elseif ($sib->status === ReservationStatus::PENDING_MEMBERS && $confirmedCount >= $required) {
+                    $sib->forceFill([
+                        'status' => ReservationStatus::CONFIRMED,
+                        'updated_at' => $nowUtc,
+                    ])->save();
+                    $newlyConfirmed[] = $sib;
+                }
+
+                $sib->forceFill([
+                    'participant_count' => 1 + $confirmedCount,
+                ])->save();
+            }
+
+            if ($newlyCancelled !== []) {
+                $firstCancelled = $newlyCancelled[0];
+                $batchExtra = count($newlyCancelled) > 1 ? ['batchSlots' => $this->formatBatchSlots($newlyCancelled)] : [];
                 $allTargets = array_unique([
-                    $res->user_id,
-                    ...ReservationParticipant::where('reservation_id', $res->id)->pluck('user_id')->all(),
+                    $firstCancelled->user_id,
+                    ...ReservationParticipant::where('reservation_id', $firstCancelled->id)->pluck('user_id')->all(),
                 ]);
                 foreach ($allTargets as $pid) {
                     $this->notifier->notify(
                         $pid,
                         'CANCELLED',
-                        $res,
-                        'Réservation annulée après le retrait d’un participant requis. Quota restitué.',
+                        $firstCancelled,
+                        'Réservation annulée après le retrait des participants requis. Quota restitué.',
+                        $batchExtra,
                     );
                 }
-            } elseif ($res->status === ReservationStatus::PENDING_MEMBERS && $confirmedCount >= ($res->required_confirmations ?? 0)) {
-                $res->forceFill([
-                    'status' => ReservationStatus::CONFIRMED,
-                    'updated_at' => $nowUtc,
-                ])->save();
-
+            } elseif ($newlyConfirmed !== []) {
+                $firstConfirmed = $newlyConfirmed[0];
+                $batchExtra = count($newlyConfirmed) > 1 ? ['batchSlots' => $this->formatBatchSlots($newlyConfirmed)] : [];
                 $confirmedTargets = array_unique([
-                    $res->user_id,
-                    ...ReservationParticipant::where('reservation_id', $res->id)->where('status', 'CONFIRMED')->pluck('user_id')->all(),
+                    $firstConfirmed->user_id,
+                    ...ReservationParticipant::where('reservation_id', $firstConfirmed->id)->where('status', 'CONFIRMED')->pluck('user_id')->all(),
                 ]);
                 foreach ($confirmedTargets as $pid) {
-                    $this->notifier->notify($pid, 'CONFIRMED', $res, 'Réservation confirmée par les participants.');
+                    $this->notifier->notify(
+                        $pid,
+                        'CONFIRMED',
+                        $firstConfirmed,
+                        count($newlyConfirmed) > 1
+                            ? count($newlyConfirmed).' créneaux BiblioBox confirmés.'
+                            : 'Réservation confirmée par les participants.',
+                        $batchExtra,
+                    );
                 }
             }
-
-            $res->forceFill([
-                'participant_count' => 1 + $confirmedCount,
-            ])->save();
 
             return [
                 'message' => 'Action enregistrée.',

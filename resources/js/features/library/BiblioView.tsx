@@ -757,7 +757,7 @@ export const BiblioView: React.FC = () => {
               )}
 
               <div className="bg-ecc-canvas p-3 rounded-control border border-ecc-border text-ecc-navy-soft leading-relaxed text-[11px]">
-                <strong className="text-ecc-navy">Règles de réservation :</strong> Les boxes sont ouverts de <strong>07h00 à 02h00</strong>. Durée max : <strong>{settings.biblio_max_session_hours}h</strong> par réservation (quota : <strong>{settings.biblio_weekly_limit_sessions} réservations/semaine</strong> par étudiant). Inscrivez entre <strong>{1 + settings.biblio_min_co_participants} et 6 étudiants</strong> (vous + au moins {settings.biblio_min_co_participants} camarade(s)).
+                <strong className="text-ecc-navy">Règles de réservation :</strong> Les boxes sont ouverts de <strong>07h00 à 02h00</strong>. Durée max : <strong>{settings.biblio_max_session_hours}h</strong> par réservation (quota : <strong>{settings.biblio_weekly_limit_sessions} réservations/semaine</strong> par étudiant). Inscrivez entre <strong>{1 + settings.biblio_min_co_participants} et 6 étudiants</strong> (vous + au moins {settings.biblio_min_co_participants} camarade(s)). Tous reçoivent un e-mail (un seul par personne pour tout un lot) et <strong>une seule confirmation</strong> suffit pour valider la réservation.
               </div>
 
               {reserveFromGrid && mergedSessions.length > 0 ? (

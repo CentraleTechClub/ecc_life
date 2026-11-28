@@ -3,7 +3,7 @@ import { useAuth } from '../../lib/authContext';
 import { apiRequest } from '../../lib/api';
 import { CAMPUS_TIME_ZONE } from '../../lib/campusTime';
 
-type Invitation = { reservationId: number; resourceName: string; startTime: string; endTime: string };
+type Invitation = { reservationId: number; resourceName: string; startTime: string; endTime: string; slotCount?: number };
 
 export function Invitations() {
   const { token, refreshProfile } = useAuth();
@@ -53,7 +53,10 @@ export function Invitations() {
           className="flex flex-wrap items-center justify-between gap-3 bg-ecc-surface border border-ecc-border rounded-control p-3.5"
         >
           <div>
-            <strong className="text-sm font-semibold text-ecc-navy">{row.resourceName}</strong>
+            <strong className="text-sm font-semibold text-ecc-navy">
+              {row.resourceName}
+              {row.slotCount && row.slotCount > 1 ? ` (+${row.slotCount - 1} autre(s) créneau(x))` : ''}
+            </strong>
             <p className="text-xs font-mono text-ecc-muted mt-0.5">
               {new Date(row.startTime).toLocaleString('fr-FR', { timeZone: CAMPUS_TIME_ZONE })}
             </p>

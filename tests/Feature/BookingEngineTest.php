@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Enums\ReservationStatus;
 use App\Enums\ResourceType;
 use App\Enums\UserRole;
+use App\Jobs\SendCampusTransactionalMail;
 use App\Models\Reservation;
 use App\Models\User;
 use App\Services\CampusTime;
@@ -12,6 +13,7 @@ use App\Services\QuotaCalculatorService;
 use Carbon\Carbon;
 use Database\Seeders\CampusCatalogueSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Hash;
 use Tests\TestCase;
 
@@ -119,11 +121,8 @@ class BookingEngineTest extends TestCase
         $resId = $res->json('reservation.id');
         $this->assertSame('PENDING_MEMBERS', $res->json('reservation.status'));
 
-        // s2 & s3 accept -> status becomes CONFIRMED
+        // Single invitee (s2) accepting immediately confirms the BiblioBox reservation
         $this->actingAs($s2)->withSession(['auth_version' => 1]);
-        $this->postJson('/api/reservations/respond', ['reservationId' => $resId, 'decision' => 'ACCEPT'])->assertOk();
-
-        $this->actingAs($s3)->withSession(['auth_version' => 1]);
         $confirm = $this->postJson('/api/reservations/respond', ['reservationId' => $resId, 'decision' => 'ACCEPT'])->assertOk();
         $this->assertSame('CONFIRMED', $confirm->json('reservation.status'));
 
@@ -282,5 +281,53 @@ class BookingEngineTest extends TestCase
             5.0,
             app(QuotaCalculatorService::class)->usedHours($s1->id, ResourceType::BOX, $day->copy()->utc())
         );
+    }
+
+    public function test_biblio_batch_sends_one_email_per_invitee_and_one_confirmation_confirms_entire_batch(): void
+    {
+        Bus::fake([SendCampusTransactionalMail::class]);
+
+        $s1 = $this->makeUser('oneconf1@centrale-casablanca.ma', UserRole::STUDENT);
+        $s2 = $this->makeUser('oneconf2@centrale-casablanca.ma', UserRole::STUDENT);
+        $s3 = $this->makeUser('oneconf3@centrale-casablanca.ma', UserRole::STUDENT);
+
+        $day = now(CampusTime::tz())->addDays(3);
+        $start3h = CampusTime::toIsoZ($day->copy()->setTime(14, 0)->utc());
+        $end3h = CampusTime::toIsoZ($day->copy()->setTime(17, 0)->utc());
+
+        $fiveSlots = array_map(fn (int $boxId) => [
+            'boxId' => $boxId,
+            'startTime' => $start3h,
+            'endTime' => $end3h,
+        ], [23, 24, 25, 26, 27]);
+
+        $this->actingAs($s1)->withSession(['auth_version' => 1]);
+        $created = $this->postJson('/api/biblio/reserve', [
+            'slots' => $fiveSlots,
+            'purpose' => 'Session marathon 15h',
+            'participantIds' => [$s2->id, $s3->id],
+        ])->assertStatus(201);
+
+        // Exactly 1 INVITATION email per invited student (2 total, not 10)
+        Bus::assertDispatchedTimes(SendCampusTransactionalMail::class, 2);
+        Bus::assertDispatched(SendCampusTransactionalMail::class, fn ($job) => $job->targetUserId === $s2->id && $job->eventKind === 'INVITATION' && count($job->extra['batchSlots'] ?? []) === 5);
+        Bus::assertDispatched(SendCampusTransactionalMail::class, fn ($job) => $job->targetUserId === $s3->id && $job->eventKind === 'INVITATION' && count($job->extra['batchSlots'] ?? []) === 5);
+
+        $firstResId = $created->json('reservation.id');
+
+        // s2 declines -> reservation stays PENDING_MEMBERS because s3 is still pending
+        $this->actingAs($s2)->withSession(['auth_version' => 1]);
+        $this->postJson('/api/reservations/respond', ['reservationId' => $firstResId, 'decision' => 'DECLINE'])->assertOk();
+        $this->assertSame(5, Reservation::where('user_id', $s1->id)->where('status', ReservationStatus::PENDING_MEMBERS->value)->count());
+
+        // s3 sees 1 grouped invitation and accepts -> all 5 slots become CONFIRMED atomically
+        $this->actingAs($s3)->withSession(['auth_version' => 1]);
+        $this->getJson('/api/reservations/invitations')
+            ->assertOk()
+            ->assertJsonCount(1)
+            ->assertJsonPath('0.slotCount', 5);
+
+        $this->postJson('/api/reservations/respond', ['reservationId' => $firstResId, 'decision' => 'ACCEPT'])->assertOk();
+        $this->assertSame(5, Reservation::where('user_id', $s1->id)->where('status', ReservationStatus::CONFIRMED->value)->count());
     }
 }

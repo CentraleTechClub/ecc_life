@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class Reservation extends Model
 {
     protected $fillable = [
+        'batch_id',
         'user_id',
         'resource_id',
         'start_time',

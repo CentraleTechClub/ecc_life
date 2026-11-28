@@ -149,15 +149,20 @@ class SendCampusTransactionalMail implements ShouldBeEncrypted, ShouldQueue
 
         if ($this->eventKind === 'INVITATION') {
             $token = rawurlencode((string) ($this->extra['token'] ?? ''));
+            $batchSlots = is_array($this->extra['batchSlots'] ?? null) ? $this->extra['batchSlots'] : [];
             $actionPath = $resourceType === 'BOX' ? '/confirm-biblio' : '/confirm-sport';
             $confirmUrl = $appUrl.$actionPath.'?reservationId='.$r['id'].'&token='.$token;
+            $slotCount = count($batchSlots);
 
             return [
                 'emails.invitation',
-                "Invitation à confirmer — {$resourceName} ({$dateStr})",
+                $slotCount > 1
+                    ? "Invitation à confirmer — {$slotCount} créneaux BiblioBox ({$dateStr})"
+                    : "Invitation à confirmer — {$resourceName} ({$dateStr})",
                 [
                     ...$baseData,
                     'confirmUrl' => $confirmUrl,
+                    'batchSlots' => $batchSlots,
                 ],
             ];
         }
@@ -232,13 +237,19 @@ class SendCampusTransactionalMail implements ShouldBeEncrypted, ShouldQueue
         }
 
         if ($this->eventKind === 'CONFIRMED' && $resourceType === 'BOX') {
+            $batchSlots = is_array($this->extra['batchSlots'] ?? null) ? $this->extra['batchSlots'] : [];
+            $slotCount = count($batchSlots);
+
             return [
                 'emails.biblio-confirmed',
-                "Confirmation de réservation — {$resourceName} ({$dateStr})",
+                $slotCount > 1
+                    ? "Confirmation de réservation — {$slotCount} créneaux BiblioBox ({$dateStr})"
+                    : "Confirmation de réservation — {$resourceName} ({$dateStr})",
                 [
                     ...$baseData,
                     'remainingQuotaHours' => $remainingQuotaHours ?? 0,
                     'biblioUrl' => $appUrl.'/biblio',
+                    'batchSlots' => $batchSlots,
                 ],
             ];
         }

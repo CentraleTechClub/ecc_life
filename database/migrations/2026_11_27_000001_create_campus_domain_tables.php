@@ -43,6 +43,7 @@ return new class extends Migration
 
         Schema::create('reservations', function (Blueprint $table) {
             $table->id();
+            $table->string('batch_id', 64)->nullable()->index();
             $table->foreignId('user_id')->constrained('users')->cascadeOnDelete();
             $table->foreignId('resource_id')->constrained('resources')->cascadeOnDelete();
             $table->dateTime('start_time');
